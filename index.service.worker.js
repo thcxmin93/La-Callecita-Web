@@ -4,7 +4,7 @@
 // Incrementing CACHE_VERSION will kick off the install event and force
 // previously cached resources to be updated from the network.
 /** @type {string} */
-const CACHE_VERSION = '1796540171|3245807';
+const CACHE_VERSION = '1796540317|3307953';
 /** @type {string} */
 const CACHE_PREFIX = 'Callecita de Gat-sw-cache-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
@@ -21,10 +21,12 @@ const CACHEABLE_FILES = ["index.wasm","index.pck"];
 const FULL_CACHE = CACHED_FILES.concat(CACHEABLE_FILES);
 
 self.addEventListener('install', (event) => {
+	self.skipWaiting(); // LA_CALLECITA_PATCH
 	event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(CACHED_FILES)));
 });
 
 self.addEventListener('activate', (event) => {
+	event.waitUntil(self.clients.claim());
 	event.waitUntil(caches.keys().then(
 		function (keys) {
 			// Remove old caches.
@@ -104,6 +106,15 @@ self.addEventListener(
 			event.respondWith((async () => {
 				// Try to use cache first
 				const cache = await caches.open(CACHE_NAME);
+				// Primero internet (así siempre llega lo nuevo); si no hay, lo guardado.
+				try {
+					return await fetchAndCache(event, cache, isCacheable);
+				} catch (e) {
+					const c = await cache.match(event.request);
+					if (c != null) { return c; }
+					if (isNavigate) { return caches.match(OFFLINE_URL); }
+					throw e;
+				}
 				if (isNavigate) {
 					// Check if we have full cache during HTML page request.
 					/** @type {Response[]} */
