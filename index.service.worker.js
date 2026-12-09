@@ -4,7 +4,7 @@
 // Incrementing CACHE_VERSION will kick off the install event and force
 // previously cached resources to be updated from the network.
 /** @type {string} */
-const CACHE_VERSION = '1796704620|3699947';
+const CACHE_VERSION = '1796817133|3513178';
 /** @type {string} */
 const CACHE_PREFIX = 'Callecita de Gat-sw-cache-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
