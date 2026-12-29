@@ -227,11 +227,129 @@ var callecita = (function () {
 	};
 })();
 </script>
+<script>
+// Navegador de la compu: deja listos los programas de dibujo (shaders) MIENTRAS se baja el juego, todos a la vez. Si no, Godot los
+// prepara de a uno cuando arranca y congela la página unos 18 segundos (medido en la PC de la dueña); todos juntos son 1 o 2.
+// Se arman en el mismo lienzo del juego y, cuando Godot pide uno, se le da el que ya está (el navegador no los comparte entre lienzos: probado).
+// La lista (index.pinceles.json) la saca tools/web_pinceles.mjs jugando la web exportada. Si algo falla o la lista quedó vieja, no pasa
+// nada: lo que no esté, Godot lo arma como siempre. En el celu no se usa (tiene poca memoria).
+var pinceles = (function () {
+	var ua = navigator.userAgent;
+	if (/Android|iPhone|iPad|iPod|Mobile/.test(ua) || (/Mac/.test(ua) && navigator.maxTouchPoints > 1) || /[?&]sinpinceles=1/.test(location.search)) return Promise.resolve();
+
+	// Lo que pida Godot se cambia por lo ya preparado
+	function entregar(gl, fuentes, listos) {
+		var o = {};
+		['shaderSource', 'compileShader', 'getShaderParameter', 'attachShader', 'linkProgram', 'transformFeedbackVaryings', 'bindAttribLocation', 'deleteProgram'].forEach(function (f) { o[f] = gl[f].bind(gl); });
+		gl.shaderSource = function (s, t) { s._t = t; s._n = fuentes.get(t); o.shaderSource(s, t); };
+		gl.compileShader = function (s) { if (s._n === undefined) o.compileShader(s); else s._falta = true; };
+		gl.getShaderParameter = function (s, k) { return s._falta && k === gl.COMPILE_STATUS ? true : o.getShaderParameter(s, k); };
+		gl.attachShader = function (p, s) { (p._s = p._s || []).push(s); o.attachShader(p, s); };
+		gl.transformFeedbackVaryings = function (p, v, m) { p._v = [v, m]; o.transformFeedbackVaryings(p, v, m); };
+		gl.bindAttribLocation = function (p, i, n) { p._propio = true; o.bindAttribLocation(p, i, n); };
+		gl.linkProgram = function (p) {
+			if (window.anotar) window.anotar.push((p._s || []).map(function (x) { return [o.getShaderParameter(x, gl.SHADER_TYPE), x._t]; }).concat(p._v || []));   // (tools/web_pinceles.mjs)
+			var s = p._s || [], l = !p._propio && !p._w && listos.get(clave(s.map(function (x) { return x._n; }), p._v));
+			if (l && l.length) { p._w = l.pop(); return; }
+			s.forEach(function (x) { if (x._falta) { x._falta = false; o.compileShader(x); } });
+			p._w = null;
+			o.linkProgram(p);
+		};
+		gl.deleteProgram = function (p) { if (p && p._w) o.deleteProgram(p._w); o.deleteProgram(p); };
+		['getProgramParameter', 'getProgramInfoLog', 'useProgram', 'getUniformLocation', 'getUniformBlockIndex', 'uniformBlockBinding', 'getAttribLocation', 'getActiveUniform', 'getActiveAttrib',
+			'getActiveUniformBlockName', 'getActiveUniformBlockParameter', 'getUniformIndices', 'getActiveUniforms', 'getFragDataLocation', 'getTransformFeedbackVarying', 'getUniform', 'validateProgram'].forEach(function (f) {
+			var de = gl[f];
+			gl[f] = function (p, a, b, c) { return de.call(gl, p && p._w || p, a, b, c); };
+		});
+	}
+	function clave(s, v) { return s.join() + '|' + (v ? JSON.stringify(v) : ''); }
+
+	// (las mismas opciones con las que lo pide Godot, salvo la placa: en compus con dos, que use la buena)
+	var gl = document.getElementById('canvas').getContext('webgl2', { alpha: true, depth: true, stencil: false, antialias: false, premultipliedAlpha: true, preserveDrawingBuffer: true, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: false });
+	// ¿Ya tiene una partida? (entonces abre con el pueblo armado y hacen falta todos)
+	function conPartida() {
+		if (!indexedDB.databases) return Promise.resolve(false);
+		return indexedDB.databases().then(function (l) {
+			if (!l.some(function (x) { return x.name === '/userfs'; })) return false;
+			return new Promise(function (ok) {
+				var q = indexedDB.open('/userfs');
+				q.onerror = function () { ok(false); };
+				q.onsuccess = function () {
+					var fin = function (v) { q.result.close(); ok(v); };
+					try {
+						var k = q.result.transaction('FILE_DATA').objectStore('FILE_DATA').getAllKeys();
+						k.onsuccess = function () { fin(k.result.some(function (f) { return /partida_\d+\.json$/.test(f); })); };
+						k.onerror = function () { fin(false); };
+					} catch (e) { fin(false); }
+				};
+			});
+		}).catch(function () { return false; });
+	}
+
+	var datos = fetch('index.pinceles.json').then(function (r) { return r.ok ? r.json() : { l: [], s: [], p: [], n: 0 }; });
+	var listo = Promise.all([datos, conPartida()]).then(function (r) {
+		var d = r[0], ext = gl && gl.getExtension('KHR_parallel_shader_compile');
+		if (!ext) return;   // (sin esto se armarían de a uno igual)
+		var fuentes = new Map(), listos = new Map(), sh = [];
+		d.s.forEach(function (x, i) { x[1] = x[1].map(function (j) { return d.l[j]; }).join('\n'); fuentes.set(x[1], i); });
+		function sombra(i) {
+			if (!sh[i]) {
+				sh[i] = gl._crear(d.s[i][0]);
+				crudo.shaderSource(sh[i], d.s[i][1]);
+				crudo.compileShader(sh[i]);
+			}
+			return sh[i];
+		}
+		// Se mandan a armar unos cuantos a la vez; cuando están (y salieron bien), quedan para entregar
+		function armar(lista) {
+			var falta = lista.map(function (x) {
+				var p = gl.createProgram();
+				crudo.attachShader(p, sombra(x[0]));
+				crudo.attachShader(p, sombra(x[1]));
+				if (x[2]) crudo.transformFeedbackVaryings(p, x[2], x[3]);
+				crudo.linkProgram(p);
+				return [p, clave([x[0], x[1]], x[2] && [x[2], x[3]])];
+			});
+			return new Promise(function (ok) {
+				(function mirar() {
+					falta = falta.filter(function (e) {
+						if (!crudo.getProgramParameter(e[0], ext.COMPLETION_STATUS_KHR)) return true;
+						if (crudo.getProgramParameter(e[0], gl.LINK_STATUS)) {   // (los que esta placa no quiso, los arma Godot)
+							if (!listos.has(e[1])) listos.set(e[1], []);
+							listos.get(e[1]).push(e[0]);
+						}
+						return false;
+					});
+					if (falta.length) setTimeout(mirar, 30); else ok();
+				})();
+			});
+		}
+		var crudo = {};
+		['shaderSource', 'compileShader', 'attachShader', 'linkProgram', 'transformFeedbackVaryings', 'getProgramParameter'].forEach(function (f) { crudo[f] = gl[f].bind(gl); });
+		gl._crear = gl.createShader.bind(gl);
+		entregar(gl, fuentes, listos);
+		var ya = r[1] ? d.p : d.p.slice(0, d.n), luego = d.p.slice(ya.length);
+		if (luego.length) (function esperar() {   // jugador nuevo: lo de las tiendas se va armando de a poquito, ya jugando
+			if (!window.gameReady) return setTimeout(esperar, 1000);
+			setTimeout(function seguir() { if (luego.length) armar(luego.splice(0, 3)).then(function () { setTimeout(seguir, 250); }); }, 8000);
+		})();
+		// (Godot pide algunos dos veces: primero uno de cada uno y después los repetidos, que salen al instante)
+		var vi = {}, uno = [], otra = [];
+		ya.forEach(function (x) { var k = JSON.stringify(x); (vi[k] ? otra : uno).push(x); vi[k] = 1; });
+		return armar(uno).then(function () { return armar(otra); }).then(function () { console.log('[callecita] pinceles listos:', ya.length, 'a los', Math.round(performance.now()), 'ms'); });
+	}).catch(function (e) { console.warn('[callecita] pinceles:', e); });
+	return Promise.race([listo, new Promise(function (ok) { setTimeout(ok, 12000); })]);
+})();
+</script>
 <script src="index.js"></script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":false,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":12827024,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4,"serviceWorker":"index.service.worker.js"};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":false,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":12828368,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4,"serviceWorker":"index.service.worker.js"};
 const GODOT_THREADS_ENABLED = false;
 const engine = new Engine(GODOT_CONFIG);
+{
+	const arrancar = engine.start;
+	engine.start = function (...a) { return pinceles.then(() => arrancar.apply(engine, a)); };
+}
 
 (function () {
 	const statusOverlay = document.getElementById('status');
