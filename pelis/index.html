@@ -26776,6 +26776,16 @@ function nube({u,s}){
   crear:async p=>{await pide(id(),'PUT',p);await traer()},
   cambiar:async(i,c)=>{const {op,...x}=c;for(const k in op)x['op/'+k]=op[k];await pide(i,'PATCH',x);await traer()},
   borrar:async i=>{await pide(i,'DELETE');await traer()}}}
+// lo que se cargó en este aparato antes de compartir se suma una sola vez, sin repetir pelis
+async function sumarLocales(n){
+ const l=Object.values(lee('pelis',{}));if(!l.length)return
+ const hay=Object.entries(await n.pide('','GET')||{}),c={}
+ for(const p of l){
+  const y=hay.find(([,h])=>norm(h.titulo||'')===norm(p.titulo)&&String(h.anio)===String(p.anio))
+  if(!y)c[id()]=p
+  else for(const k in p.op)if(p.op[k].n||p.op[k].t)c[`${y[0]}/op/${k}`]=p.op[k]}
+ if(Object.keys(c).length)await n.pide('','PATCH',c)
+ localStorage.removeItem('pelis')}
 function recibir(m){avisar('');listo=true;pelis=Object.entries(m).filter(([,p])=>p?.titulo).map(([i,p])=>({...p,titulo:String(p.titulo),id:i}));pintar()}
 
 /* ---------- compartir ---------- */
@@ -26795,10 +26805,11 @@ $('cOk').onclick=async()=>{
  const x={u:$('cU').value.trim().replace(/\/+$/,''),s:[...crypto.getRandomValues(new Uint8Array(12))].map(b=>b.toString(16).padStart(2,'0')).join('')}
  if(!valida(x))return cE('Ese link no es. Tiene que terminar en firebaseio.com o firebasedatabase.app.')
  cE('Conectando…')
- try{const n=nube(x);await n.pide('','PATCH',{prueba:null,...lee('pelis',{})});localStorage.setItem('sala',JSON.stringify(x));sala=x;db=n;n.iniciar();cE('');pintarSala()}
+ try{const n=nube(x);await n.pide('','PATCH',{prueba:null});await sumarLocales(n);localStorage.setItem('sala',JSON.stringify(x));sala=x;db=n;n.iniciar();cE('');pintarSala()}
  catch{cE('No me deja guardar ahí. Revisá que las reglas estén pegadas y publicadas.')}}
 
-pintarSala();pintar();db=sala?nube(sala):local();db.iniciar()
+pintarSala();pintar();db=sala?nube(sala):local()
+if(sala)sumarLocales(db).catch(()=>{}).then(()=>db.iniciar());else db.iniciar()
 }
 </script>
 </body>
